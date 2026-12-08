@@ -1,4 +1,5 @@
 from pathlib import Path
+import logging
 import math
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -16,9 +17,6 @@ from ..optimization_definition import (
 from ..objective_functions_evaluation.cruise_drag_evaluation import (
     evaluate_airfoil_drag
 )
-from ..optimization_report.exhaustive_search_report import (
-    generate_exhaustive_report
-)
 
 
 def evaluate_af_sequence(
@@ -27,7 +25,8 @@ def evaluate_af_sequence(
     deformate_strategy,
     position,
     desc,
-    stop
+    stop,
+    logger: logging.Logger | None = None
 ) -> list[MinCruiseDragResult]:
     """Вычисляет характеристики набора профилей."""
 
@@ -50,12 +49,15 @@ def evaluate_af_sequence(
             result = MinCruiseDragResult(
                 airfoil=airfoil,
                 drag_X=None,
-                cd_clmax_ratio=None,
+                clmax_cd_ratio=None,
                 best_cl_max=None,
                 best_deformation=None
             )
 
         results.append(result)
+
+        if logger is not None:
+            logger.info(result)
 
     return results
 
@@ -66,7 +68,7 @@ def launch_exhaustive_optimization(
     optimization_settings: OptimizationSettings,
     deformate_strategy: AirfoilDeformationStrategy | None = None,
     threads: int = 1,
-    report_path: Path | None = None
+    log_path: Path | None = None
 ) -> dict:
     """
     Поиск наилучшего профиля под заданную целевую функцию перебором.
@@ -78,16 +80,16 @@ def launch_exhaustive_optimization(
         Если None, расчёт выполняется без деформации.
     :param threads: Число потоков расчёта.
         Профили распределяются между потоками.
-    :param report_path: Путь сохранения отчёта (.pdf или .md).
-        Если None, отчёт не формируется.
+    :param log_path: Путь сохранения лог-файла.
+        Если None, логирование в файл не выполняется.
 
     :return: Словарь с результатами оптимизации:
              1. result: Лучший найденный результат или None.
              2. results: Результаты расчёта всех профилей.
     :rtype: dict
 
-    :raises ValueError: Если список профилей пуст, указано
-        некорректное число потоков или формат отчёта.
+    :raises ValueError: Если список профилей пуст или указано
+        некорректное число потоков.
     :raises TypeError: Если настройки не соответствуют целевой функции.
     :raises NotImplementedError: Если целевая функция не реализована.
     """
@@ -107,70 +109,107 @@ def launch_exhaustive_optimization(
     if not isinstance(threads, int) or threads < 1:
         raise ValueError("threads должен быть целым числом не меньше 1")
 
-    if report_path is not None:
-        report_path = Path(report_path)
+    # Создание логгера
+    logger = None
+    handler = None
 
-        if report_path.suffix.lower() not in (".pdf", ".md"):
-            raise ValueError("Поддерживаются только форматы .pdf и .md")
+    try:
+        if log_path is not None:
+            log_path = Path(log_path)
+            log_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Распределение профилей между потоками
-    airfoils = list(airfoil_sequence)
-    threads = min(threads, len(airfoils))
+            logger = logging.Logger(
+                "exhaustive_search",
+                level=logging.INFO
+            )
 
-    parts = [airfoils[i::threads] for i in range(threads)]
-    stop_event = threading.Event()
+            handler = logging.FileHandler(
+                log_path,
+                mode="w",
+                encoding="utf-8"
+            )
 
-    def run_part(i: int):
-        desc = "Перебор профилей" if threads == 1 else f"Поток {i + 1}"
+            handler.setFormatter(
+                logging.Formatter(
+                    "%(asctime)s | %(levelname)s | %(message)s"
+                )
+            )
 
-        return evaluate_af_sequence(
-            parts[i],
-            optimization_settings,
-            deformate_strategy,
-            i,
-            desc,
-            stop_event
+            logger.addHandler(handler)
+
+        # Распределение профилей между потоками
+        airfoils = list(airfoil_sequence)
+        threads = min(threads, len(airfoils))
+
+        parts = [airfoils[i::threads] for i in range(threads)]
+        stop_event = threading.Event()
+
+        def run_part(i: int):
+            desc = "Перебор профилей" if threads == 1 else f"Поток {i + 1}"
+
+            return evaluate_af_sequence(
+                parts[i],
+                optimization_settings,
+                deformate_strategy,
+                i,
+                desc,
+                stop_event,
+                logger
+            )
+
+        # Запуск параллельных вычислений
+        print("Запуск оптимизации перебором.")
+
+        if logger is not None:
+            logger.info("Запуск оптимизации перебором")
+            logger.info("Целевая функция: %s", objective_function.value)
+            logger.info("Настройки оптимизации: %s", optimization_settings)
+            logger.info("Количество профилей: %s", len(airfoils))
+            logger.info("Количество потоков: %s", threads)
+
+        with ThreadPoolExecutor(max_workers=threads) as pool:
+            try:
+                part_results = list(pool.map(run_part, range(threads)))
+
+            except KeyboardInterrupt:
+                stop_event.set()
+
+                if logger is not None:
+                    logger.warning("Оптимизация прервана пользователем")
+
+                raise
+
+        # Восстановление исходного порядка профилей
+        results = [
+            part_results[i % threads][i // threads]
+            for i in range(len(airfoils))
+        ]
+
+        # Поиск лучшего профиля
+        best_result = max(
+            (
+                result for result in results
+                if result.clmax_cd_ratio is not None
+                and math.isfinite(result.clmax_cd_ratio)
+                and result.clmax_cd_ratio > 0
+            ),
+            key=lambda result: result.clmax_cd_ratio,
+            default=None
         )
 
-    # Запуск параллельных вычислений
-    print("Запуск оптимизации перебором.")
+        print("Оптимизация перебором завершена.")
 
-    with ThreadPoolExecutor(max_workers=threads) as pool:
-        try:
-            part_results = list(pool.map(run_part, range(threads)))
+        if logger is not None:
+            logger.info("Оптимизация завершена")
+            logger.info("Лучший результат: %s", best_result)
 
-        except KeyboardInterrupt:
-            stop_event.set()
-            raise
+        return {
+            "result": best_result,
+            "results": results
+        }
 
-    # Восстановление исходного порядка профилей
-    results = [
-        part_results[i % threads][i // threads]
-        for i in range(len(airfoils))
-    ]
-
-    # Поиск лучшего профиля
-    best_result = min(
-        (
-            result for result in results
-            if result.drag_X is not None
-            and math.isfinite(result.drag_X)
-        ),
-        key=lambda result: result.drag_X,
-        default=None
-    )
-
-    # Сохранение отчёта
-    if report_path is not None:
-        generate_exhaustive_report(
-            results=results,
-            objective_function=objective_function,
-            path=report_path
-        )
-
-    print("Оптимизация перебором завершена.")
-
-    return {
-        "result": best_result,
-        "results": results
-    }
+    finally:
+        # Закрытие лог-файла
+        if handler is not None:
+            logger.removeHandler(handler)
+            handler.close()

@@ -60,6 +60,6 @@ class MinCruiseDragOptSettings(OptimizationSettings):
 class MinCruiseDragResult(OptimizationResult):
     airfoil: Airfoil
     drag_X: float | None
-    cd_clmax_ratio: float | None
+    clmax_cd_ratio: float | None
     best_cl_max: float | None
     best_deformation: tuple | None

@@ -1,0 +1,15 @@
+2026-12-07 23:25:38,588 | INFO | Запуск оптимизации перебором
+2026-12-07 23:25:38,588 | INFO | Целевая функция: min_drag
+2026-12-07 23:25:38,588 | INFO | Настройки оптимизации: MinCruiseDragOptSettings(v_stall=9, v_cruise=14, mass=5, aspect_ratio=9, oswald_efficiency=0.85)
+2026-12-07 23:25:38,588 | INFO | Количество профилей: 8
+2026-12-07 23:25:38,588 | INFO | Количество потоков: 2
+2026-12-07 23:26:56,970 | INFO | MinCruiseDragResult(airfoil=Airfoil('NACA 5410', n_points=161), drag_X=1.9780688259895611, clmax_cd_ratio=59.981915930218236, best_cl_max=1.5209, best_deformation=(5, 0.75))
+2026-12-07 23:27:45,285 | INFO | MinCruiseDragResult(airfoil=Airfoil('NACA 5409', n_points=161), drag_X=1.9537689032454544, clmax_cd_ratio=60.72793861525876, best_cl_max=1.515, best_deformation=(5, 0.75))
+2026-12-07 23:28:57,739 | INFO | MinCruiseDragResult(airfoil=Airfoil('NACA 5510', n_points=161), drag_X=2.0757138905193444, clmax_cd_ratio=57.16026595312975, best_cl_max=1.5538, best_deformation=(5, 0.75))
+2026-12-07 23:29:31,270 | INFO | MinCruiseDragResult(airfoil=Airfoil('NACA 5509', n_points=161), drag_X=2.067128790382297, clmax_cd_ratio=57.397661227846584, best_cl_max=1.5329, best_deformation=(5, 0.75))
+2026-12-07 23:30:01,390 | INFO | MinCruiseDragResult(airfoil=Airfoil('NACA 6410', n_points=161), drag_X=2.19133201052371, clmax_cd_ratio=54.144400508408296, best_cl_max=1.6596, best_deformation=(5, 0.75))
+2026-12-07 23:30:59,981 | INFO | MinCruiseDragResult(airfoil=Airfoil('NACA 6409', n_points=161), drag_X=2.153943199957909, clmax_cd_ratio=55.08425571621847, best_cl_max=1.5978, best_deformation=(5, 0.75))
+2026-12-07 23:32:01,208 | INFO | MinCruiseDragResult(airfoil=Airfoil('NACA 6510', n_points=161), drag_X=2.2785132054665467, clmax_cd_ratio=52.072710283194084, best_cl_max=1.5921, best_deformation=(5, 0.75))
+2026-12-07 23:33:06,707 | INFO | MinCruiseDragResult(airfoil=Airfoil('NACA 6509', n_points=161), drag_X=2.2738347251878195, clmax_cd_ratio=52.17985138075105, best_cl_max=1.5919, best_deformation=(5, 0.75))
+2026-12-07 23:33:06,713 | INFO | Оптимизация завершена
+2026-12-07 23:33:06,713 | INFO | Лучший результат: MinCruiseDragResult(airfoil=Airfoil('NACA 5409', n_points=161), drag_X=1.9537689032454544, clmax_cd_ratio=60.72793861525876, best_cl_max=1.515, best_deformation=(5, 0.75))

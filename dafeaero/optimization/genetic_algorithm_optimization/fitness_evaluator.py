@@ -6,7 +6,7 @@ from ..optimization_definition import (
     AirfoilGenerationStrategy, AirfoilDeformationStrategy
 )
 from ..objective_functions_evaluation.cruise_drag_evaluation import (
-    evaluate_airfoil_drag
+    evaluate_airfoil_deformation_pair_drag
 )
 
 
@@ -17,7 +17,19 @@ def make_fitness_function(
         deformate_strategy: AirfoilDeformationStrategy | None = None
     ):
     """Строит функцию приспособленности для PyGAD.
-    generate_airfoil(*genes) -> Airfoil создаёт пользователь, opt_settings - условия задачи."""
+
+    Хромосома содержит параметры генерации исходного профиля
+    и параметры его деформации.
+
+    Для каждой хромосомы вычисляется целевая функция конкретной
+    пары «профиль + деформация».
+
+    Если стратегия деформации не задана, хромосома содержит
+    только параметры генерации профиля.
+    """
+
+    # Количество генов, отвечающих за генерацию профиля
+    n_generation_genes = len(generation_strategy.parameter_space)
 
     cache: dict[tuple, Future[tuple[float, OptimizationResult | None]]] = {}
     lock = threading.Lock()
@@ -43,14 +55,37 @@ def make_fitness_function(
 
             try:
                 if objective_function == ObjectiveFunction.MIN_CRUISE_DRAG:
-                    af = generation_strategy.generate_airfoil(*genes)
 
-                    result = evaluate_airfoil_drag(
-                        af, opt_settings, deformate_strategy
+                    # Разделение генов генерации и деформации
+                    generation_genes = genes[:n_generation_genes]
+                    deformation_genes = genes[n_generation_genes:]
+
+                    # Генерация исходного профиля
+                    af = generation_strategy.generate_airfoil(
+                        *generation_genes
                     )
 
-                    if result.drag_X is not None:
-                        value = 1.0 / (result.drag_X + 1e-6)
+                    # Деформация исходного профиля
+                    deformed_af = None
+                    deformation_params = None
+
+                    if deformate_strategy is not None:
+                        deformation_params = deformation_genes
+
+                        deformed_af = deformate_strategy.deformate_airfoil(
+                            af, *deformation_params
+                        )
+
+                    # Расчёт целевой функции для одной пары
+                    result = evaluate_airfoil_deformation_pair_drag(
+                        af=af,
+                        settings=opt_settings,
+                        deformed_af=deformed_af,
+                        deformation_params=deformation_params
+                    )
+
+                    if result.clmax_cd_ratio is not None:
+                        value = result.clmax_cd_ratio
 
             except Exception:
                 value = 0.0

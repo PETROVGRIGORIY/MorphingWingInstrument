@@ -2,15 +2,16 @@ import yaml
 import pygad
 
 from pathlib import Path
+import logging
 
 from ..optimization_definition import (
     ObjectiveFunction,
     OptimizationSettings, MinCruiseDragOptSettings,
     AirfoilGenerationStrategy, AirfoilDeformationStrategy
 )
-from ..optimization_report.genetic_algorithm_report import generate_ga_report
 from .fitness_evaluator import make_fitness_function
-from ...service.parametr_sequence import ParameterSequence
+from .parse_gene_space import parse_gene_space
+from .on_generation import make_on_generation
 
 
 def _load_settings(path: Path) -> dict:
@@ -19,69 +20,13 @@ def _load_settings(path: Path) -> dict:
         return yaml.safe_load(f)
 
 
-def parse_gene_space(
-    gene_space: tuple[list|tuple|ParameterSequence, ...]) -> tuple[list, list[type]]:
-    """
-    Преобразует пользовательское описание пространства генов в формат, 
-    понятный для PyGAD.
-    
-    Функция анализирует каждый элемент и определяет:
-    - Является ли ген целочисленным или дробным.
-    - Является ли это явным перечислением значений или диапазоном.
-    
-    Пример использования:
-        gene_space = (
-            (0, 7),                              # целый диапазон (0, 1, ..., 7)
-            (1, 8),                              # целый диапазон (1, 2, ..., 8)
-            ParameterSequence(6, 15),            # явное перечисление (6, 7, ..., 15)
-            (0.6, 0.8)                           # дробный диапазон (float)
-        )
-        pygad_space, gene_types = parse_gene_space(gene_space)
-
-    :param gene_space: Кортеж, содержащий описания генов. Каждый элемент может быть:
-        - list: явный список допустимых значений.
-        - tuple из 2 элементов: диапазон [min, max]. Если оба числа 
-            целые, создается range (включительно). Если хотя бы одно 
-            дробное — создается непрерывный float-диапазон.
-        - ParameterSequence: объект, содержащий последовательность значений.
-    :type gene_space: tuple[list | tuple | ParameterSequence]
-    
-    :return: Кортеж из двух элементов:
-             1. pygad_space (list): Список пространств генов для передачи в PyGAD.
-             2. gene_types (list[type]): Список типов данных (int или float) для каждого гена.
-    :rtype: tuple[list, list[type]]
-    
-    :raises TypeError: Если переданный объект не является списком, кортежем 
-                       из 2 элементов или ParameterSequence.
-    """
-    pygad_space, gene_types = [], []
-    for spec in gene_space:
-        if isinstance(spec, ParameterSequence):
-            values = spec.values()
-        elif isinstance(spec, list):
-            values = spec
-        elif isinstance(spec, tuple) and len(spec) == 2:
-            low, high = spec
-            if isinstance(low, int) and isinstance(high, int):
-                values = list(range(low, high + 1))
-            else:                                       # дробный диапазон
-                pygad_space.append({'low': low, 'high': high})
-                gene_types.append(float)
-                continue
-        else:
-            raise TypeError(f"Не удалось разобрать описание гена: {spec!r}")
-        pygad_space.append(values)
-        gene_types.append(int if all(isinstance(v, int) for v in values) else float)
-    return pygad_space, gene_types
-
-
 def launch_ga_optimization(
     objective_function: ObjectiveFunction,
     optimization_settings: OptimizationSettings,
     generation_strategy: AirfoilGenerationStrategy,
     deformate_strategy: AirfoilDeformationStrategy | None = None,
     threads: int = 1,
-    report_path: Path | None = None,
+    log_path: Path | None = None,
     config_filename: str = "optimization_settings.yaml"
 ) -> dict:
     """
@@ -135,8 +80,8 @@ def launch_ga_optimization(
         Если None, расчёт выполняется без деформации профиля.
     :param threads: Число потоков расчёта.
         Профили распределяются между потоками.
-    :param report_path: Путь сохранения отчёта (.pdf или .md).
-        Если None, отчёт не формируется.
+    :param log_path: Путь сохранения лог-файла.
+        Если None, логирование в файл не выполняется.
     :param config_filename: Имя YAML-файла с настройками ГА
         (популяция, мутации, скрещивание), который лежит
         в той же директории, что и этот скрипт.
@@ -148,7 +93,7 @@ def launch_ga_optimization(
                 расчёта оптимального профиля, содержащий:
                     - airfoil: Исходный профиль.
                     - drag_X: Размерное сопротивление на крейсере (Н).
-                    - cd_clmax_ratio: Отношение Cd_cruise / Cl_max.
+                    - clmax_cd_ratio: Отношение Cl_max / Cd_cruise.
                     - best_cl_max: Cl_max оптимальной конфигурации.
                     - best_deformation: Оптимальные параметры деформации.
             4. ga_instance (pygad.GA): Объект PyGAD для анализа
@@ -170,7 +115,11 @@ def launch_ga_optimization(
         
     ga_settings = _load_settings(config_path)['genetic_algorithm']
     
-    pygad_space, gene_types = parse_gene_space(generation_strategy.parameter_space)
+    # Пространство параметров профиля
+    parameter_space = generation_strategy.parameter_space
+    if deformate_strategy is not None:
+        parameter_space += deformate_strategy.parameter_space
+    pygad_space, gene_types = parse_gene_space(parameter_space)
 
     if objective_function == ObjectiveFunction.MIN_CRUISE_DRAG:
         if not isinstance(optimization_settings, MinCruiseDragOptSettings):
@@ -179,84 +128,90 @@ def launch_ga_optimization(
         raise NotImplementedError(
             f"Целевая функция {objective_function} не реализована"
         )
-    fitness_func = make_fitness_function(
-        opt_settings=optimization_settings,
-        objective_function=objective_function,
-        generation_strategy=generation_strategy,
-        deformate_strategy=deformate_strategy
-    )
-    # Инициализация PyGAD
-    ga_instance = pygad.GA(
-        fitness_func=fitness_func,
-        num_genes=len(pygad_space),
-        gene_space=pygad_space,
-        gene_type=gene_types,
 
-        num_generations=ga_settings['num_generations'],
-        num_parents_mating=ga_settings['num_parents_mating'],
-        
-        sol_per_pop=ga_settings['sol_per_pop'],
-        
-        parent_selection_type=ga_settings['parent_selection_type'],
-        K_tournament=ga_settings['K_tournament'],
-        keep_elitism=ga_settings['keep_elitism'],
-        crossover_type=ga_settings['crossover_type'],
-        crossover_probability=ga_settings['crossover_probability'],
-        mutation_type=ga_settings['mutation_type'],
-        mutation_probability=ga_settings['mutation_probability'],
-        mutation_by_replacement=ga_settings['mutation_by_replacement'],
-        
-        stop_criteria=ga_settings['stop_criteria'],
-        random_seed=ga_settings.get('seed'),
+    logger = None
+    handler = None
 
-        parallel_processing=["thread", threads] if threads > 1 else None,
-
-        save_best_solutions=True,
-    )
-    ga_instance.run()
-
-    # Глобальный победитель
-    best_idx = max(
-        range(len(ga_instance.best_solutions_fitness)),
-        key=lambda i: ga_instance.best_solutions_fitness[i]
-    )
-
-    solution = ga_instance.best_solutions[best_idx]
-    solution_fitness = ga_instance.best_solutions_fitness[best_idx]
-
-    if solution_fitness <= 0:
-        raise RuntimeError("Ни один расчёт не завершился успешно")
-
-    genes = [g.item() if hasattr(g, "item") else g for g in solution]
-
-    _, result = fitness_func.cache[tuple(genes)].result()
-
-    # Формирование отчёта
-    if report_path is not None:
-        generation_results = []
-
-        for solution in ga_instance.best_solutions:
-            key = tuple(
-                g.item() if hasattr(g, "item") else g
-                for g in solution
+    try:
+        if log_path is not None:
+            log_path = Path(log_path)
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            logger = logging.Logger("genetic_algorithm", level=logging.INFO)
+            handler = logging.FileHandler(
+                log_path,
+                mode="w",
+                encoding="utf-8"
             )
-
-            value, generation_result = fitness_func.cache[key].result()
-
-            generation_results.append(
-                generation_result if value > 0 else None
+            handler.setFormatter(
+                logging.Formatter("%(asctime)s | %(levelname)s | %(message)s")
             )
-
-        generate_ga_report(
-            best_result=result,
-            generation_results=generation_results,
+            logger.addHandler(handler)
+    
+        fitness_func = make_fitness_function(
+            opt_settings=optimization_settings,
             objective_function=objective_function,
-            path=Path(report_path)
+            generation_strategy=generation_strategy,
+            deformate_strategy=deformate_strategy
+        )
+        # Инициализация PyGAD
+        ga_instance = pygad.GA(
+            fitness_func=fitness_func,
+            num_genes=len(pygad_space),
+            gene_space=pygad_space,
+            gene_type=gene_types,
+
+            num_generations=ga_settings['num_generations'],
+            num_parents_mating=ga_settings['num_parents_mating'],
+        
+            sol_per_pop=ga_settings['sol_per_pop'],
+        
+            parent_selection_type=ga_settings['parent_selection_type'],
+            K_tournament=ga_settings['K_tournament'],
+            keep_elitism=ga_settings['keep_elitism'],
+            crossover_type=ga_settings['crossover_type'],
+            crossover_probability=ga_settings['crossover_probability'],
+            mutation_type=ga_settings['mutation_type'],
+            mutation_probability=ga_settings['mutation_probability'],
+            mutation_by_replacement=ga_settings['mutation_by_replacement'],
+            stop_criteria=ga_settings['stop_criteria'],
+            random_seed=ga_settings.get('seed'),
+            parallel_processing=["thread", threads] if threads > 1 else None,
+            save_best_solutions=True,
+            on_generation = make_on_generation(logger, fitness_func),
+            logger=logger
+        )
+        ga_instance.run()
+
+        # Глобальный победитель
+        best_idx = max(
+            range(len(ga_instance.best_solutions_fitness)),
+            key=lambda i: ga_instance.best_solutions_fitness[i]
         )
 
-    return {
-        "genes": genes,
-        "fitness": solution_fitness,
-        "result": result,
-        "ga_instance": ga_instance
-    }
+        solution = ga_instance.best_solutions[best_idx]
+        solution_fitness = ga_instance.best_solutions_fitness[best_idx]
+
+        if solution_fitness <= 0:
+            raise RuntimeError("Ни один расчёт не завершился успешно")
+
+        genes = [g.item() if hasattr(g, "item") else g for g in solution]
+
+        _, result = fitness_func.cache[tuple(genes)].result()
+
+        if logger is not None:
+            logger.info("Оптимизация завершена")
+            logger.info("Лучшие гены: %s", genes)
+            logger.info("Fitness: %s", solution_fitness)
+            logger.info("Лучший результат: %s", result)
+
+        return {
+            "genes": genes,
+            "fitness": solution_fitness,
+            "result": result,
+            "ga_instance": ga_instance
+        }
+
+    finally:
+        if handler is not None:
+            logger.removeHandler(handler)
+            handler.close()
